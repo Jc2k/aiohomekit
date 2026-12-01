@@ -47,8 +47,20 @@ class CoAPPairing(ZeroconfPairing):
         super().__init__(controller, pairing_data)
 
     def _async_endpoint_changed(self) -> None:
-        """The IP/Port has changed, so close connection if active then reconnect."""
-        self.connection.address = f"[{self.description.address}]:{self.description.port}"
+        """The IP/Port may have changed, so close connection if active then reconnect.
+
+        Thread accessories announce several addresses, and a freshly created
+        pairing has no description yet, so the first announcement after pair
+        setup arrives here too. Only drop the session when the endpoint it uses
+        is no longer announced; otherwise in-flight requests (such as reading the
+        accessory database right after pairing) fail with LibraryShutdown.
+        """
+        description = self.description
+        announced = {f"[{address}]:{description.port}" for address in description.addresses}
+        announced.add(f"[{description.address}]:{description.port}")
+        if self.connection.address in announced:
+            return
+        self.connection.address = f"[{description.address}]:{description.port}"
         async_create_task(self.connection.reconnect_soon())
 
     @property
