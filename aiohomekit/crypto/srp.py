@@ -183,6 +183,9 @@ class SrpClient(Srp):
 
     def set_server_public_key(self, B_b: bytearray | bytes) -> None:
         assert isinstance(B_b, (bytes, bytearray)), "The public key must be a bytes"
+        # RFC 5054, section 2.5.3: abort if B % N is zero
+        if int.from_bytes(B_b, "big") % self.n == 0:
+            raise ValueError("The server's public key B is zero modulo N")
         # Accessories may strip leading zero bytes; u and M hash the padded value
         self.B_b = pad_left(B_b, HK_KEY_LENGTH)
         self.B = int.from_bytes(B_b, "big")
@@ -260,6 +263,10 @@ class SrpServer(Srp):
         return v
 
     def set_client_public_key(self, pub_key: int | bytes | bytearray) -> None:
+        # RFC 5054, section 2.5.4: abort if A % N is zero, which makes S zero
+        A = pub_key if isinstance(pub_key, int) else int.from_bytes(pub_key, "big")
+        if A % self.n == 0:
+            raise ValueError("The client's public key A is zero modulo N")
         if isinstance(pub_key, int):
             self.A = pub_key
             self.A_b = pad_left(to_byte_array(self.A), HK_KEY_LENGTH)

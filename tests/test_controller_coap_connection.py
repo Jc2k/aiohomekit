@@ -1,6 +1,9 @@
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from aiohomekit.controller.coap.connection import CoAPHomeKitConnection
+from aiohomekit.exceptions import IllegalData
 
 
 def _connection() -> CoAPHomeKitConnection:
@@ -34,3 +37,16 @@ async def test_reconnect_soon_without_a_session():
     await connection.reconnect_soon()
 
     assert connection.enc_ctx is None
+
+
+async def test_pair_setup_rejects_zero_public_key_and_shuts_down():
+    """A public key B that is zero modulo N fails pair setup with IllegalData before M3 is sent."""
+    connection = _connection()
+    client = MagicMock(shutdown=AsyncMock())
+    connection.pair_setup_client = client
+
+    with pytest.raises(IllegalData):
+        await connection.do_pair_setup_finish("123-45-678", bytearray(16), bytearray(384))
+
+    client.request.assert_not_called()
+    client.shutdown.assert_awaited_once()
