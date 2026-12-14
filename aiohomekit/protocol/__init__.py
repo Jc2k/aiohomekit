@@ -82,7 +82,8 @@ def handle_state_step(tlv_dict, expected_state):
         # iOS tolerates this, so we do do
         return
 
-    if actual_state != expected_state:
+    # Some accessories repeat the State TLV, which decoding merges into one longer value
+    if actual_state[:1] != expected_state:
         raise InvalidError(f"Exepected state {expected_state} but got {actual_state}")
 
     if TLV.kTLVType_Error in tlv_dict:
