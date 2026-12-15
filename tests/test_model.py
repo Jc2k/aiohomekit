@@ -15,9 +15,13 @@
 #
 
 import base64
+from types import SimpleNamespace
+
+import pytest
 
 from aiohomekit.model import Accessories
 from aiohomekit.model.characteristics import CharacteristicsTypes
+from aiohomekit.model.characteristics.characteristic import check_convert_value
 from aiohomekit.model.characteristics.const import (
     AudioCodecValues,
     BitRateValues,
@@ -415,6 +419,31 @@ def test_build_update_minStep_clamping_synthetic_int():
         payload = service.build_update({CharacteristicsTypes.TEMPERATURE_TARGET: left})
         assert payload == [(aid, 104, right)]
         assert isinstance(payload[0][2], int)
+
+
+@pytest.mark.parametrize(
+    "fmt, min_value, min_step, val, expected",
+    [
+        ("uint32", 0, 1, "1234567", 1234567),
+        ("uint32", 0, 1, "4294967295", 4294967295),
+        ("float", None, 1, "1234567.8", 1234568.0),
+        ("float", None, 0.01, "12345.67", 12345.67),
+        ("float", None, 0.5, "21.5000001", 21.5),
+        ("float", None, 0.1, "27.26", 27.3),
+        ("float", None, 0.1, 27.26, 27.3),
+        ("uint8", None, None, True, 1),
+        ("uint8", None, None, False, 0),
+        ("uint8", None, 1, True, 1),
+        ("uint8", None, 1, False, 0),
+        ("int", None, None, True, 1),
+        ("int", 0, 1, False, 0),
+    ],
+)
+def test_check_convert_value_minStep_keeps_precision(fmt, min_value, min_step, val, expected):
+    char = SimpleNamespace(format=fmt, minValue=min_value, maxValue=None, minStep=min_step)
+    result = check_convert_value(val, char)
+    assert result == expected
+    assert type(result) is type(expected)
 
 
 def test_tlv8_struct():
