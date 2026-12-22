@@ -12,7 +12,7 @@ from aiohomekit.characteristic_cache import CharacteristicCacheMemory
 from aiohomekit.controller.ble.const import AdditionalParameterTypes
 from aiohomekit.controller.ble.controller import BleController
 from aiohomekit.controller.ble.pairing import BlePairing
-from aiohomekit.model import Accessory
+from aiohomekit.model import Accessories, Accessory
 from aiohomekit.model.characteristics import Characteristic, CharacteristicsTypes
 from aiohomekit.model.services import ServicesTypes
 from aiohomekit.pdu import OpCode
@@ -211,3 +211,41 @@ async def test_get_characteristics_skips_missing_value_response(
             results = await ble_pairing._get_characteristics_while_connected([good_char, bad_char])
 
     assert results == {(1, good_char.iid): {"value": True}}
+
+
+@pytest.fixture
+def ble_pairing_with_signature(ble_controller: BleController) -> BlePairing:
+    """A pairing with cached accessories that can set a broadcast encryption key."""
+    accessory = Accessory(1)
+    service = accessory.add_service(ServicesTypes.PROTOCOL_INFORMATION)
+    service.add_char(CharacteristicsTypes.SERVICE_SIGNATURE)
+    accessories = Accessories()
+    accessories.add_accessory(accessory)
+
+    pairing = BlePairing(ble_controller, {**BLE_PAIRING_DATA, "iOSDeviceLTPK": "00" * 32})
+    pairing.restore_accessories_state(accessories.serialize(), 1, b"\x01" * 32, 1)
+    pairing._derive = lambda salt, info: b"\x02" * 32
+    return pairing
+
+
+async def test_new_broadcast_key_is_not_a_config_change(
+    ble_pairing_with_signature: BlePairing,
+) -> None:
+    """A new broadcast key is saved without telling listeners the config changed.
+
+    The key is derived from the session, so it is new on every fresh connection.
+    """
+    pairing = ble_pairing_with_signature
+    config_changes: list[int] = []
+    pairing.dispatcher_connect_config_changed(config_changes.append)
+
+    with patch.object(pairing, "_async_request_under_lock", AsyncMock(return_value=b"")) as request:
+        async with pairing._operation_lock:
+            await pairing._async_set_broadcast_encryption_key()
+
+    request.assert_awaited_once()
+    assert pairing.broadcast_key == b"\x02" * 32
+    cached = pairing.controller._char_cache.get_map(pairing.id)
+    assert cached["broadcast_key"] == "02" * 32
+    assert cached["config_num"] == 1
+    assert config_changes == []
