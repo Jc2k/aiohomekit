@@ -775,7 +775,9 @@ class BlePairing(AbstractPairing):
         self._broadcast_decryption_key = BroadcastDecryptionKey(broadcast_key_bytes)
         if self._accessories_state and self.broadcast_key != broadcast_key_bytes:
             self._accessories_state.broadcast_key = broadcast_key_bytes
-            self._callback_and_save_config_changed(self.config_num)
+            # The key is new for every session, so only save it. The
+            # config has not changed and the listeners must not be told it has.
+            self._update_accessories_state_cache()
 
     async def _read_signature(
         self,
