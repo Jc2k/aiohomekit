@@ -94,6 +94,30 @@ def test_1(server_cls, client_cls):
     )
 
 
+# Public keys that are zero modulo N: zero, and N itself
+ZERO_MODULO_N_KEYS = [bytes(384), bytes(SrpClient.to_byte_array(SrpClient("Pair-Setup", "123-45-678").n))]
+
+
+@pytest.mark.parametrize("pub_key", ZERO_MODULO_N_KEYS, ids=["zero", "N"])
+def test_client_rejects_server_public_key_zero_modulo_n(pub_key: bytes) -> None:
+    """RFC 5054, section 2.5.3: the client aborts if B % N is zero."""
+    client = SrpClient("Pair-Setup", "123-45-678")
+    client.set_salt(bytearray(16))
+    with pytest.raises(ValueError, match="zero modulo N"):
+        client.set_server_public_key(pub_key)
+    assert client.B is None
+
+
+@pytest.mark.parametrize("as_int", [False, True], ids=["bytes", "int"])
+@pytest.mark.parametrize("pub_key", ZERO_MODULO_N_KEYS, ids=["zero", "N"])
+def test_server_rejects_client_public_key_zero_modulo_n(pub_key: bytes, as_int: bool) -> None:
+    """RFC 5054, section 2.5.4: the server aborts if A % N is zero, which would make S zero."""
+    server = SrpServer("Pair-Setup", "123-45-678")
+    with pytest.raises(ValueError, match="zero modulo N"):
+        server.set_client_public_key(int.from_bytes(pub_key, "big") if as_int else pub_key)
+    assert server.A is None
+
+
 class LeadingZeroPublicKeySrpServer(ZeroSaltSrpServer):
     """Zero salt plus this private key gives a public key B with a leading zero byte."""
 
