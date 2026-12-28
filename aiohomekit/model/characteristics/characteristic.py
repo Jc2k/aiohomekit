@@ -324,6 +324,11 @@ class Characteristic:
         return d
 
 
+def _to_decimal(val: Any) -> Decimal:
+    # Decimal(float) keeps the binary noise (27.2 -> 27.2000000000000010658...), go through str()
+    return Decimal(str(val)) if isinstance(val, float) else Decimal(val)
+
+
 def check_convert_value(val: str, char: Characteristic) -> Any:
     """
     Checks if the given value is of the given type or is convertible into the type. If the value is not convertible, a
@@ -348,7 +353,7 @@ def check_convert_value(val: str, char: Characteristic) -> Any:
 
     if char.format in NUMBER_TYPES:
         try:
-            val = Decimal(val)
+            val = _to_decimal(val)
         except ValueError:
             raise FormatError(f'"{val}" is no valid "{char.format}"!')
 
@@ -363,15 +368,13 @@ def check_convert_value(val: str, char: Characteristic) -> Any:
         # See https://github.com/home-assistant/core/issues/37083
         if char.minStep:
             with localcontext() as ctx:
-                ctx.prec = 6
-
                 # Python3 uses bankers rounding by default, so 28.5 rounds to 28, not 29.
                 # This is surprising for most people
                 ctx.rounding = ROUND_HALF_UP
 
                 val = Decimal(val)
-                offset = Decimal(char.minValue if char.minValue is not None else 0)
-                min_step = Decimal(char.minStep)
+                offset = _to_decimal(char.minValue if char.minValue is not None else 0)
+                min_step = _to_decimal(char.minStep)
 
                 # We use to_integral_value() here rather than round as it respsects
                 # ctx.rounding
