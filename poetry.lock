@@ -2,22 +2,23 @@
 
 [[package]]
 name = "aiocoap"
-version = "0.4.17"
+version = "0.4.18"
 description = "Python CoAP library"
 optional = false
-python-versions = ">=3.10"
+python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "aiocoap-0.4.17-py3-none-any.whl", hash = "sha256:9f8f5f09e8f2666b635d7f9c45db5d1d0e38d41479b2d83878678a9cdb5a8f3c"},
-    {file = "aiocoap-0.4.17.tar.gz", hash = "sha256:464c8d2b85ec1ef435dabeaa3fb6c8256b40fadfe6ce4ca83b93acb8d555f436"},
+    {file = "aiocoap-0.4.18-py3-none-any.whl", hash = "sha256:e07847c516ab4b5b90a92cd436ffe43b8b11198b14246a690d7e7b3ec0cd49c6"},
+    {file = "aiocoap-0.4.18.tar.gz", hash = "sha256:abf0eb033b89c7f1d2dde1f952f1000acbc9a9a5edd3f53bb56c6b774d7bf4ef"},
 ]
 
 [package.extras]
-all = ["DTLSSocket (>=0.1.18) ; platform_system != \"Emscripten\"", "cbor-diag", "cbor2", "cbor2", "colorlog", "cryptography (>=2.5)", "filelock", "ge25519", "lakers-python (>=0.6,<0.7)", "pygments", "websockets (>=13,<16) ; platform_system != \"Emscripten\""]
-docs = ["jupyterlab_widgets", "jupyterlite-pyodide-kernel (>=0.7.0a2)", "jupyterlite-sphinx (>=0.22)", "sphinx (>=5)", "sphinx-argparse"]
-oscore = ["cbor-diag", "cbor2", "cryptography (>=2.5)", "filelock", "ge25519", "lakers-python (>=0.6,<0.7)"]
-prettyprint = ["cbor-diag", "cbor2", "colorlog", "pygments (>=2.1)"]
-tinydtls = ["DTLSSocket (>=0.1.18)"]
+all = ["cbor-diag", "cbor2 (<5.8)", "colorlog", "cryptography (>=2.5)", "dtlssocket (>=0.1.18) ; platform_system != \"Emscripten\"", "filelock", "ge25519", "lakers-python (>=0.6.2,<0.7)", "pygments", "pyserial-asyncio (>=0.6,<0.7) ; platform_system != \"Emscripten\"", "websockets (>=13,<16) ; platform_system != \"Emscripten\""]
+docs = ["jupyterlab-widgets", "jupyterlite-pyodide-kernel (>=0.7.0a2)", "jupyterlite-sphinx (>=0.22)", "sphinx (>=5)", "sphinx-argparse"]
+oscore = ["cbor-diag", "cbor2 (<5.8)", "cryptography (>=2.5)", "filelock", "ge25519", "lakers-python (>=0.6.2,<0.7)"]
+prettyprint = ["cbor-diag", "cbor2 (<5.8)", "colorlog", "pygments (>=2.1)"]
+slipmux = ["pyserial-asyncio (>=0.6,<0.7)"]
+tinydtls = ["dtlssocket (>=0.1.18)"]
 ws = ["websockets (>=13,<16) ; platform_system != \"Emscripten\""]
 
 [[package]]
@@ -2537,4 +2538,4 @@ ifaddr = ">=0.1.7"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.16"
-content-hash = "aa30517eb31aeace1746bdc098704e40b1f34718b9db05f772c710e224da49b8"
+content-hash = "c7f58c024958fd6db0373662a61c25d41c629aa0a56621220fc73927477202e1"
