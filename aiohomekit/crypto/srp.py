@@ -57,11 +57,13 @@ E0FD108E4B82D120A93AD2CAFFFFFFFFFFFFFFFF""",
 )
 
 
-def pad_left(data: bytes, length: int) -> bytes:
+def pad_left(data: bytes | bytearray, length: int) -> bytes:
     """Pads the data with 0x00 until it is of length length.
 
     Some devices use a salt of all 0s (LIFX BEAM)
     """
+    if len(data) >= length:
+        return bytes(data)
     return bytes(length - len(data)) + data
 
 
@@ -166,13 +168,14 @@ class SrpClient(Srp):
         self.A_b = pad_left(to_byte_array(self.A), HK_KEY_LENGTH)  # public key as bytes
         self.k = self._calculate_k()  # static k value
 
-    def set_salt(self, salt: int | bytearray) -> None:
-        if isinstance(salt, bytearray):
+    def set_salt(self, salt: int | bytes | bytearray) -> None:
+        if isinstance(salt, (bytes, bytearray)):
             self.salt = int.from_bytes(salt, "big")
+            self.salt_b = pad_left(salt, 16)
         else:
             self.salt = salt
+            self.salt_b = pad_left(to_byte_array(self.salt), 16)
 
-        self.salt_b = pad_left(to_byte_array(self.salt), 16)
         self.x = self._calculate_client_password_x()
 
     def get_public_key(self) -> int:

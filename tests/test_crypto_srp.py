@@ -117,3 +117,42 @@ def test_server_public_key_with_stripped_leading_zero() -> None:
     clients_proof_bytes = client.get_proof_bytes()
     assert server.verify_clients_proof_bytes(clients_proof_bytes) is True
     assert client.verify_servers_proof_bytes(server.get_proof_bytes(clients_proof_bytes)) is True
+
+
+class LongSaltSrpServer(SrpServer):
+    def _create_salt_bytes(self):
+        return bytes(range(1, 21))
+
+
+class LeadingZeroLongSaltSrpServer(SrpServer):
+    def _create_salt_bytes(self):
+        return b"\x00" + bytes(range(1, 20))
+
+
+@pytest.mark.parametrize(
+    "server_cls",
+    [LongSaltSrpServer, LeadingZeroLongSaltSrpServer],
+)
+def test_salt_longer_than_16_bytes(server_cls) -> None:
+    """Accessories sending an SRP salt longer than 16 bytes must still pair."""
+    setup_code = "123-45-678"
+    server = server_cls("Pair-Setup", setup_code)
+    assert len(server.salt_b) == 20
+
+    client = SrpClient("Pair-Setup", setup_code)
+    client.set_salt(bytearray(server.salt_b))
+    assert client.salt_b == server.salt_b
+    client.set_server_public_key(server.get_public_key_bytes())
+
+    server.set_client_public_key(client.get_public_key_bytes())
+    clients_proof_bytes = client.get_proof_bytes()
+    assert server.verify_clients_proof_bytes(clients_proof_bytes) is True
+    assert client.verify_servers_proof_bytes(server.get_proof_bytes(clients_proof_bytes)) is True
+
+
+def test_set_salt_int_longer_than_16_bytes() -> None:
+    """Setting an integer SRP salt wider than 16 bytes must not raise ValueError."""
+    salt_bytes = bytes(range(1, 21))
+    client = SrpClient("Pair-Setup", "123-45-678")
+    client.set_salt(int.from_bytes(salt_bytes, "big"))
+    assert client.salt_b == salt_bytes
