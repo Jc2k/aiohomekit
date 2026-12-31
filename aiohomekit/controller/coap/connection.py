@@ -306,17 +306,16 @@ class CoAPHomeKitConnection:
         logger.debug(f"Pair setup 2/2 uri={uri}")
 
         state_machine = perform_pair_setup_part2(pin, str(uuid.uuid4()), salt, srpB)
-        request, expected = state_machine.send(None)
+        payload = None
         while True:
             try:
+                request, expected = state_machine.send(payload)
                 payload = TLV.encode_list(request)
                 request = Message(code=Code.POST, payload=payload, uri=uri)
                 async with asyncio_timeout(16.0):
                     response = await self.pair_setup_client.request(request).response
 
                 payload = TLV.decode_bytes(response.payload, expected=expected)
-
-                request, expected = state_machine.send(payload)
             except StopIteration as result:
                 pairing = result.value
                 break

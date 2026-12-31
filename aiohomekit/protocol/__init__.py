@@ -187,7 +187,10 @@ def perform_pair_setup_part2(
 
     srp_client = SrpClient("Pair-Setup", pin)
     srp_client.set_salt(salt)
-    srp_client.set_server_public_key(server_public_key)
+    try:
+        srp_client.set_server_public_key(server_public_key)
+    except ValueError as err:
+        raise IllegalData("M2: invalid accessory public key") from err
     # We avoid getting the values as ints to ensure
     # we do not have a conversion issue where the values
     # have a leading zero and the resulting bytes are too
