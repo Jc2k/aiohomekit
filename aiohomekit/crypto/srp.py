@@ -21,6 +21,7 @@ https://tools.ietf.org/html/rfc5054. See HomeKit spec page 36 for adjustments im
 from __future__ import annotations
 
 import hashlib
+import hmac
 import math
 import os
 from collections.abc import Iterable
@@ -35,6 +36,12 @@ CLIENT_K_VALUE = int(
 GENERATOR_VALUE = int(b"5", 16)
 
 HK_KEY_LENGTH = 384
+
+# Accessories disagree on whether A, S and K are hashed with or without leading
+# zero bytes, so the client draws a new private key while one of them has a
+# leading zero byte. About 3 keys in 256 need another draw; the bound only
+# stops a subclass that always returns the same key.
+MAX_PRIVATE_KEY_DRAWS = 4
 
 # modulus as defined by 3072bit group of RFC 5054
 MODULUS_VALUE = int(
@@ -161,10 +168,33 @@ class SrpClient(Srp):
 
     def __init__(self, username: str, password: str) -> None:
         super().__init__(username, password)
+        self.k = self._calculate_k()  # static k value
+        self._private_key_draws = 0
+        self._public_key_returned = False
+        self._draw_private_key()
+        self._avoid_leading_zero_bytes()
+
+    def _draw_private_key(self) -> None:
+        self._private_key_draws += 1
         self.a = self.generate_private_key()  # client's private key
         self.A = pow(self.g, self.a, self.n)  # public key
         self.A_b = pad_left(to_byte_array(self.A), HK_KEY_LENGTH)  # public key as bytes
-        self.k = self._calculate_k()  # static k value
+        self._session_key = None
+
+    def _avoid_leading_zero_bytes(self) -> None:
+        """Draw a new private key while A, S or K has a leading zero byte.
+
+        S and K are checked once the salt and B are set. A returned to the caller is kept.
+        """
+        while self._private_key_draws < MAX_PRIVATE_KEY_DRAWS and not self._public_key_returned:
+            if self.A_b[0] and (self.salt_b is None or self.B_b is None or self._session_key_is_full_width()):
+                return
+            self._draw_private_key()
+
+    def _session_key_is_full_width(self) -> bool:
+        S_b = self.get_shared_secret_bytes()
+        self._session_key = self.digest(S_b)
+        return S_b[0] != 0 and self._session_key[0] != 0
 
     def set_salt(self, salt: int | bytearray) -> None:
         if isinstance(salt, bytearray):
@@ -174,11 +204,21 @@ class SrpClient(Srp):
 
         self.salt_b = pad_left(to_byte_array(self.salt), 16)
         self.x = self._calculate_client_password_x()
+        self._session_key = None
+        self._avoid_leading_zero_bytes()
 
     def get_public_key(self) -> int:
+        """Return A; see get_public_key_bytes."""
+        self._public_key_returned = True
         return self.A
 
     def get_public_key_bytes(self) -> bytes:
+        """Return A, which does not change after this call.
+
+        Call it after set_salt and set_server_public_key, so that the client can
+        draw a new private key while S or K has a leading zero byte.
+        """
+        self._public_key_returned = True
         return self.A_b
 
     def set_server_public_key(self, B_b: bytearray | bytes) -> None:
@@ -186,6 +226,8 @@ class SrpClient(Srp):
         # Accessories may strip leading zero bytes; u and M hash the padded value
         self.B_b = pad_left(B_b, HK_KEY_LENGTH)
         self.B = int.from_bytes(B_b, "big")
+        self._session_key = None
+        self._avoid_leading_zero_bytes()
 
     def get_shared_secret(self) -> int:
         if self.B is None:
@@ -216,21 +258,16 @@ class SrpClient(Srp):
         )
 
     def verify_servers_proof_bytes(self, M_b: bytes) -> bool:
-        """Verify the proof/M value."""
-        return self.verify_servers_proof(int.from_bytes(M_b, "big"))
+        """Verify the proof/M value as 64 bytes; a shorter proof is zero-extended."""
+        if len(M_b) > 64:
+            return False
+        expected = self.digest(self.A_b, self.get_proof_bytes(), self.get_session_key_bytes())
+        return hmac.compare_digest(expected, pad_left(bytes(M_b), 64))
 
     def verify_servers_proof(self, M: int) -> bool:
-        return (
-            int.from_bytes(
-                self.digest(
-                    self.A_b,
-                    self.get_proof_bytes(),
-                    self.get_session_key_bytes(),
-                ),
-                "big",
-            )
-            == M
-        )
+        if not 0 <= M < 1 << 512:
+            return False
+        return self.verify_servers_proof_bytes(M.to_bytes(64, "big"))
 
 
 class SrpServer(Srp):
