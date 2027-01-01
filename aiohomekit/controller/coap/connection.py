@@ -57,6 +57,10 @@ from .structs import Pdu09Database
 
 logger = logging.getLogger(__name__)
 
+# TTL for the HAP timed write procedure, in units of 100ms (0x1e == 3.0s).
+# This matches the value used by the BLE transport.
+TIMED_WRITE_TTL = b"\x1e"
+
 
 # aiocoap imports its optional transport dependencies the first time it picks
 # transports, and filelock touches the disk on import, which would block the
@@ -164,28 +168,32 @@ class EncryptionContext:
 
     async def post_bytes(self, payload: bytes, timeout: int = 16.0):
         async with self.lock:
-            payload = self.encrypt(payload)
+            return await self._post_bytes_locked(payload, timeout)
 
-            try:
-                request = Message(code=Code.POST, payload=payload, uri=self.uri)
-                async with asyncio_timeout(timeout):
-                    response = await self.coap_ctx.request(request).response
-            except (NetworkError, asyncio.TimeoutError):
-                logger.debug("%s: Did not receive a reply; end of session.", self.uri)
-                if self.coap_ctx:
-                    await self.coap_ctx.shutdown()
-                    self.coap_ctx = None
-                raise AccessoryDisconnectedError("Request timeout")
+    async def _post_bytes_locked(self, payload: bytes, timeout: float = 16.0):
+        """Send one request. The caller must hold self.lock."""
+        payload = self.encrypt(payload)
 
-            if response.code == Code.NOT_FOUND:
-                # maybe the accessory lost power or was otherwise rebooted
-                logger.debug("CoAP POST returned 404, our session is gone.")
+        try:
+            request = Message(code=Code.POST, payload=payload, uri=self.uri)
+            async with asyncio_timeout(timeout):
+                response = await self.coap_ctx.request(request).response
+        except (NetworkError, asyncio.TimeoutError):
+            logger.debug("%s: Did not receive a reply; end of session.", self.uri)
+            if self.coap_ctx:
                 await self.coap_ctx.shutdown()
                 self.coap_ctx = None
-            elif response.code != Code.CHANGED:
-                logger.warning(f"CoAP POST returned unexpected code {response}")
+            raise AccessoryDisconnectedError("Request timeout")
 
-            return await self._decrypt_response(response)
+        if response.code == Code.NOT_FOUND:
+            # maybe the accessory lost power or was otherwise rebooted
+            logger.debug("CoAP POST returned 404, our session is gone.")
+            await self.coap_ctx.shutdown()
+            self.coap_ctx = None
+        elif response.code != Code.CHANGED:
+            logger.warning(f"CoAP POST returned unexpected code {response}")
+
+        return await self._decrypt_response(response)
 
     async def post(self, opcode: OpCode, iid: int, data: bytes) -> tuple[int, bytes | PDUStatus]:
         tid = random.randint(1, 254)
@@ -197,6 +205,28 @@ class EncryptionContext:
         req_pdu = encode_all_pdus(opcode, iids, data)
         res_pdu = await self.post_bytes(req_pdu)
         return decode_all_pdus(0, res_pdu)
+
+    async def post_timed_write(self, iid: int, data: bytes) -> bytes | PDUStatus:
+        """Run the HAP timed write procedure for one characteristic.
+
+        The value (with its TTL) is staged with CHAR_TIMED_WRITE and then
+        committed with CHAR_EXEC_WRITE. The session lock is held across both
+        requests so nothing else on this session can run between them, and the
+        execute is only sent if the accessory accepted the staged value.
+        """
+        async with self.lock:
+            response = await self._post_bytes_locked(encode_pdu(OpCode.CHAR_TIMED_WRITE, 0, iid, data))
+            _, result = decode_pdu(0, response)
+            if isinstance(result, PDUStatus):
+                return result
+
+            if self.coap_ctx is None:
+                # the prepare response ended the session (e.g. a 404)
+                raise AccessoryDisconnectedError("Session ended during timed write")
+
+            response = await self._post_bytes_locked(encode_pdu(OpCode.CHAR_EXEC_WRITE, 0, iid, b""))
+            _, result = decode_pdu(0, response)
+            return result
 
 
 class EventResource(resource.Resource):
@@ -523,7 +553,11 @@ class CoAPHomeKitConnection:
             # get the converted value
             value = characteristic.raw_value
             # encode into TLV
-            value_tlv = TLV.encode_list([(HAP_TLV.kTLVHAPParamValue, value)])
+            params = [(HAP_TLV.kTLVHAPParamValue, value)]
+            if characteristic.requires_hap_characteristic_timed_write_procedure:
+                # the staged value is discarded if not executed within the TTL
+                params.append((HAP_TLV.kTLVHAPParamTTL, TIMED_WRITE_TTL))
+            value_tlv = TLV.encode_list(params)
             # add to list
             tlv_values.append(value_tlv)
 
@@ -557,14 +591,37 @@ class CoAPHomeKitConnection:
         return results
 
     async def write_characteristics(self, ids_values: list[tuple[int, int, Any]]):
+        ids_values = list(ids_values)
         tlv_values = self._write_characteristics_enter(ids_values)
+        pdu_results: list[bytes | PDUStatus] = []
 
-        # batch write
-        pdu_results = await self.enc_ctx.post_all(
-            OpCode.CHAR_WRITE,
-            [int(aid_iid_value[1]) for aid_iid_value in ids_values],
-            tlv_values,
-        )
+        # Characteristics with the "tw" permission reject a plain write and must
+        # use the timed write procedure. Everything else is still sent as a
+        # batch, and the original order of the writes is kept.
+        batch: list[int] = []
+
+        async def flush_batch() -> None:
+            if batch:
+                pdu_results.extend(
+                    await self.enc_ctx.post_all(
+                        OpCode.CHAR_WRITE,
+                        [int(ids_values[idx][1]) for idx in batch],
+                        [tlv_values[idx] for idx in batch],
+                    )
+                )
+                batch.clear()
+
+        for idx, (aid, iid, _) in enumerate(ids_values):
+            characteristic = self.info.find_characteristic_by_aid_iid(int(aid), int(iid))
+            if not characteristic.requires_hap_characteristic_timed_write_procedure:
+                batch.append(idx)
+                continue
+
+            await flush_batch()
+            logger.debug("Using timed write for aid %d iid %d", int(aid), int(iid))
+            pdu_results.append(await self.enc_ctx.post_timed_write(int(iid), tlv_values[idx]))
+
+        await flush_batch()
 
         return self._write_characteristics_exit(ids_values, pdu_results)
 
