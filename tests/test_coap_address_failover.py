@@ -87,10 +87,14 @@ async def test_exhausted_addresses_are_bounded_and_retried_on_next_poll():
             await pairing._ensure_connected()
         assert pairing.connection_future is None
 
-    assert connection.do_pair_verify.await_args_list == [
-        call(pairing.pairing_data, address=FIRST),
-        call(pairing.pairing_data, address=SECOND),
-    ] * 2
+    assert (
+        connection.do_pair_verify.await_args_list
+        == [
+            call(pairing.pairing_data, address=FIRST),
+            call(pairing.pairing_data, address=SECOND),
+        ]
+        * 2
+    )
     connection.get_accessory_info.assert_not_awaited()
 
 
