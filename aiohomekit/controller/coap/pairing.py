@@ -26,11 +26,10 @@ from aiohomekit.exceptions import AccessoryDisconnectedError
 from aiohomekit.model import Accessories, AccessoriesState, Transport
 from aiohomekit.model.characteristics import CharacteristicPermissions
 from aiohomekit.protocol.statuscodes import HapStatusCode
-from aiohomekit.utils import async_create_task
 from aiohomekit.uuid import normalize_uuid
 from aiohomekit.zeroconf import ZeroconfPairing
 
-from .connection import CoAPHomeKitConnection
+from .connection import CoAPHomeKitConnection, format_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -47,9 +46,8 @@ class CoAPPairing(ZeroconfPairing):
         super().__init__(controller, pairing_data)
 
     def _async_endpoint_changed(self) -> None:
-        """The IP/Port has changed, so close connection if active then reconnect."""
-        self.connection.address = f"[{self.description.address}]:{self.description.port}"
-        async_create_task(self.connection.reconnect_soon())
+        """Update the preferred endpoint without dropping a matching session."""
+        self.connection.set_advertised_endpoint(self.description.address, self.description.port)
 
     @property
     def is_connected(self):
@@ -88,8 +86,13 @@ class CoAPPairing(ZeroconfPairing):
 
             # if there isn't a connection in progress, we're in the driver's seat
             if self.connection_future is None:
-                # start a connection but don't await it here
-                self.connection_future = self.connection.connect(self.pairing_data)
+                if hosts := getattr(self.description, "addresses", None):
+                    port = self.description.port
+                    addresses = [format_endpoint(host, port) for host in hosts]
+                    self.connection_future = self.connection.connect(self.pairing_data, addresses)
+                else:
+                    # No list available. Use the saved or most recently advertised endpoint.
+                    self.connection_future = self.connection.connect(self.pairing_data)
             else:
                 # we'll wait on the primary coroutine & copy how it returns
                 # this drops the lock and reacquires it when we're notified
