@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from enum import IntEnum
 
+from aiohomekit.model.characteristics.const import VideoCodecTypeValues
+from aiohomekit.model.characteristics.structs import SupportedVideoStreamConfiguration
 from aiohomekit.tlv8 import TLVStruct, tlv_entry, u8, u64, u128
 
 
@@ -128,3 +130,28 @@ def test_bytes():
     assert result.value == b"\x88\x01\x00\x34\x00\x01\x00\x05\x74\x68\x2f\x74\x63\x00\x03\x00\x27\x00"
 
     assert result.encode() == raw
+
+
+def test_list_separated_by_empty_ff_item():
+    # https://github.com/home-assistant/core/issues/197019
+    # Some cameras separate the video attributes in their supported video
+    # stream configuration with an empty 0xFF item instead of an empty 0x00 one.
+    def attrs(width, height, fps):
+        value = b"\x01\x02" + width.to_bytes(2, "little")
+        value += b"\x02\x02" + height.to_bytes(2, "little")
+        value += b"\x03\x01" + bytes([fps])
+        return b"\x03" + bytes([len(value)]) + value
+
+    codec = b"\x01\x01\x00" + b"\x02\x09\x01\x01\x00\x02\x01\x00\x03\x01\x00"
+    sizes = [(320, 180, 30), (640, 360, 30), (1280, 720, 30)]
+
+    def config(separator):
+        value = codec + separator.join(attrs(*size) for size in sizes)
+        return b"\x01" + bytes([len(value)]) + value
+
+    with_ff = SupportedVideoStreamConfiguration.decode(config(b"\xff\x00"))
+    with_00 = SupportedVideoStreamConfiguration.decode(config(b"\x00\x00"))
+
+    assert with_ff == with_00
+    assert [(a.width, a.height, a.fps) for c in with_ff.config for a in c.video_attrs] == sizes
+    assert with_ff.config[0].codec_type == VideoCodecTypeValues.H264
