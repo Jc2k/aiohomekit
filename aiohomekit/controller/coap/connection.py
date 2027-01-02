@@ -26,7 +26,7 @@ from typing import Any
 
 from aiocoap import Context, Message, resource
 from aiocoap import defaults as aiocoap_defaults
-from aiocoap.error import NetworkError
+from aiocoap.error import LibraryShutdown, NetworkError
 from aiocoap.numbers.codes import Code
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
@@ -90,7 +90,7 @@ class EncryptionContext:
     send_ctr: int
     send_ctx: ChaCha20Poly1305
 
-    def __init__(self, recv_ctx, send_ctx, event_ctx, uri, coap_ctx):
+    def __init__(self, recv_ctx, send_ctx, event_ctx, uri, coap_ctx, *, owner=None):
         self.recv_ctr = 0
         self.recv_ctx = recv_ctx
         self.send_ctr = 0
@@ -99,6 +99,7 @@ class EncryptionContext:
         self.event_ctx = event_ctx
 
         self.coap_ctx = coap_ctx
+        self._owner = owner
         self.lock = asyncio.Lock()
         self.uri = uri
 
@@ -164,12 +165,22 @@ class EncryptionContext:
 
     async def post_bytes(self, payload: bytes, timeout: int = 16.0):
         async with self.lock:
+            if self.coap_ctx is None:
+                raise AccessoryDisconnectedError("CoAP session is closed")
             payload = self.encrypt(payload)
 
+            coap_ctx = self.coap_ctx
             try:
                 request = Message(code=Code.POST, payload=payload, uri=self.uri)
                 async with asyncio_timeout(timeout):
-                    response = await self.coap_ctx.request(request).response
+                    response = await coap_ctx.request(request).response
+            except LibraryShutdown as exc:
+                # aiocoap is already shutting down the transport that sent this request.
+                if self.coap_ctx is coap_ctx:
+                    self.coap_ctx = None
+                if self._owner is not None and self._owner._shutdown:
+                    raise
+                raise AccessoryDisconnectedError("CoAP session ended during request") from exc
             except (NetworkError, asyncio.TimeoutError):
                 logger.debug("%s: Did not receive a reply; end of session.", self.uri)
                 if self.coap_ctx:
@@ -259,8 +270,9 @@ class CoAPHomeKitConnection:
             # post_bytes() drops coap_ctx when the session ends, leaving enc_ctx behind.
             self.enc_ctx = None
             return
-        await self.enc_ctx.coap_ctx.shutdown()
-        self.enc_ctx = None
+        # A new session may be established while the old one shuts down.
+        enc_ctx, self.enc_ctx = self.enc_ctx, None
+        await enc_ctx.coap_ctx.shutdown()
         # XXX can't .connect here w/o pairing_data
 
     async def do_identify(self):
@@ -374,7 +386,7 @@ class CoAPHomeKitConnection:
 
         uri = "coap://%s/" % (self.address)
 
-        self.enc_ctx = EncryptionContext(recv_ctx, send_ctx, event_ctx, uri, coap_client)
+        self.enc_ctx = EncryptionContext(recv_ctx, send_ctx, event_ctx, uri, coap_client, owner=self.owner)
 
         logger.debug(f"Connected to CoAP HAP accessory at {self.address}!")
         root.add_resource([], EventResource(self))
