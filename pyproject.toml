@@ -5,7 +5,7 @@ description = "An asyncio HomeKit client"
 authors = [{ name = "John Carr", email = "john.carr@unrouted.co.uk" }]
 license = "Apache-2.0"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 keywords = ["HomeKit", "home", "automation"]
 dynamic = ["classifiers", "dependencies"]
 
@@ -18,37 +18,39 @@ classifiers = [
     "Topic :: Home Automation",
     "Intended Audience :: Developers",
     "Intended Audience :: End Users/Desktop",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11"
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15"
 ]
 include = ["aiohomekit/py.typed"]
 
 [tool.poetry.dependencies]
-python = "^3.10,<3.15"
-cryptography = ">=48.0.1"
-zeroconf = ">=0.149.16"
-aiocoap = ">=0.4.5"
-bleak = ">=2"
+python = ">=3.11,<3.16"
+cryptography = ">=50.0.2"
+zeroconf = ">=0.154.1"
+aiocoap = ">=0.4.18"
+bleak = ">=3.1.0"
 chacha20poly1305-reuseable = ">=0.12.1"
-bleak-retry-connector = ">=4.6.0"
-orjson = ">=3.11.9"
-async-timeout = {version = ">=4.0.2", python = "<3.11"}
+bleak-retry-connector = ">=4.7.1"
+orjson = ">=3.13.0"
 chacha20poly1305 = "^0.0.3"
 async-interrupt = ">=1.1.1"
 aiohappyeyeballs = ">=2.7.1"
 
 [tool.poetry.group.dev.dependencies]
-mypy = "^2.3"
-flake8 = ">=4.0.1,<8.0.0"
-pytest = ">=9.1.1,<10.0"
-coverage = ">=6.3,<8.0"
-pylint = ">=2.12.2,<4.0.0"
-pytest-aiohttp = "^1.0.3"
-pyupgrade = ">=3.21.2,<4.0"
-pytest-cov = ">=5,<8"
+mypy = "^2.5"
+flake8 = ">=7.5.0,<8.0.0"
+pytest = ">=9.2.0,<10.0"
+coverage = ">=7.18.0,<8.0"
+pylint = ">=4.2.0,<5.0.0"
+pytest-aiohttp = "^1.1.1"
+pyupgrade = ">=3.22.0,<4.0"
+pytest-cov = ">=7.1.0,<8"
 asynctest = "^0.13.0"
-aiohttp = ">=3.14.3"
-ruff = "^0.16.2"
+aiohttp = ">=3.14.5"
+ruff = "^0.17.8"
 
 [tool.poetry.scripts]
 aiohomekitctl = "aiohomekit.__main__:sync_main"

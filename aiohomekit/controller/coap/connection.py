@@ -22,9 +22,11 @@ import random
 import struct
 import uuid
 from collections.abc import Iterable
+from ipaddress import IPv6Address
 from typing import Any
 
 from aiocoap import Context, Message, resource
+from aiocoap import defaults as aiocoap_defaults
 from aiocoap.error import NetworkError
 from aiocoap.numbers.codes import Code
 from cryptography.exceptions import InvalidTag
@@ -42,7 +44,7 @@ from aiohomekit.protocol import (
     perform_pair_setup_part2,
 )
 from aiohomekit.protocol.tlv import HAP_TLV, TLV
-from aiohomekit.utils import asyncio_timeout
+from aiohomekit.utils import async_create_task, asyncio_timeout
 
 from .pdu import (
     OpCode,
@@ -57,9 +59,22 @@ from .structs import Pdu09Database
 logger = logging.getLogger(__name__)
 
 
+# aiocoap imports its optional transport dependencies the first time it picks
+# transports, and filelock touches the disk on import, which would block the
+# event loop inside create_client_context(). Pick them here instead; the
+# selector is a lazy generator, so list() is what runs the imports. Server
+# selection uses the same checks, so the client one covers both.
+try:
+    list(aiocoap_defaults.get_default_clienttransports())
+except Exception:  # best effort; aiocoap repeats this when a context is created
+    logger.debug("Failed to preload aiocoap transport dependencies", exc_info=True)
+
+
 def format_endpoint(host: str, port: int) -> str:
-    """Format a CoAP endpoint consistently for connection and discovery."""
-    return f"[{host}]:{port}"
+    """Build a CoAP authority, normalizing and bracketing IPv6 literals only."""
+    if ":" in host:
+        return f"[{IPv6Address(host)}]:{port}"
+    return f"{host}:{port}"
 
 
 def decode_pdu_03(buf):
@@ -242,13 +257,36 @@ class EventResource(resource.Resource):
 class CoAPHomeKitConnection:
     def __init__(self, owner, host, port):
         self.address = format_endpoint(host, port)
+        self._endpoint_revision = 0
         self.connection_lock = asyncio.Lock()
         self.enc_ctx = None
         self.owner = owner
         self.pair_setup_client = None
 
+    def set_advertised_endpoint(self, host: str, port: int) -> None:
+        """Prefer the new endpoint and keep any session that already uses it."""
+        self.address = format_endpoint(host, port)
+        self._endpoint_revision += 1
+        if not self.is_connected or self.enc_ctx.uri == f"coap://{self.address}/":
+            return
+
+        session = self.enc_ctx
+        revision = self._endpoint_revision
+        scheduled = asyncio.Event()
+
+        async def retire_session() -> None:
+            # Even with eager tasks, recheck after this batch of discovery updates.
+            await scheduled.wait()
+            if self.enc_ctx is session and self._endpoint_revision == revision:
+                await self.reconnect_soon()
+
+        async_create_task(retire_session())
+        scheduled.set()
+
     async def reconnect_soon(self):
-        if not self.enc_ctx:
+        if not self.is_connected:
+            # post_bytes() drops coap_ctx when the session ends, leaving enc_ctx behind.
+            self.enc_ctx = None
             return
         await self.enc_ctx.coap_ctx.shutdown()
         self.enc_ctx = None
@@ -322,7 +360,10 @@ class CoAPHomeKitConnection:
 
         return pairing
 
-    async def do_pair_verify(self, pairing_data):
+    async def do_pair_verify(self, pairing_data, *, address: str | None = None):
+        # Both URIs belong to this attempt, even if discovery changes during I/O.
+        if address is None:
+            address = self.address
         if self.is_connected:
             logger.debug("Connecting to connected device?")
             await self.enc_ctx.coap_ctx.shutdown()
@@ -330,7 +371,7 @@ class CoAPHomeKitConnection:
 
         root = resource.Site()
         coap_client = await Context.create_server_context(root, bind=("::", 0))
-        uri = "coap://%s/2" % (self.address)
+        uri = f"coap://{address}/2"
         logger.debug(f"Pair verify uri={uri}")
 
         state_machine = get_session_keys(pairing_data)
@@ -349,11 +390,12 @@ class CoAPHomeKitConnection:
             except StopIteration as result:
                 _, derive = result.value
                 break
-            except Exception:
-                # clean up coap context
-                await coap_client.shutdown()
-                coap_client = None
-                # re-raise any exception
+            except Exception as exc:
+                try:
+                    await coap_client.shutdown()
+                except (TimeoutError, NetworkError):
+                    # A shutdown failure must not turn a protocol error into a retry.
+                    raise AccessoryDisconnectedError("Pair verify cleanup failed") from exc
                 raise
 
         recv_key = derive(b"Control-Salt", b"Control-Read-Encryption-Key")
@@ -363,33 +405,35 @@ class CoAPHomeKitConnection:
         event_key = derive(b"Event-Salt", b"Event-Read-Encryption-Key")
         event_ctx = ChaCha20Poly1305(event_key)
 
-        uri = "coap://%s/" % (self.address)
+        uri = f"coap://{address}/"
 
         self.enc_ctx = EncryptionContext(recv_ctx, send_ctx, event_ctx, uri, coap_client)
 
-        logger.debug(f"Connected to CoAP HAP accessory at {self.address}!")
+        logger.debug("Connected to CoAP HAP accessory at %s!", address)
         root.add_resource([], EventResource(self))
 
         return True
 
     async def connect(self, pairing_data, addresses: list[str] | None = None):
+        revision = self._endpoint_revision
         async with self.connection_lock:
             if self.is_connected:
                 logger.debug("Already connected")
                 return
 
-            # Prefer the current endpoint if it is still advertised. This also
-            # retains a successful fallback until discovery changes the endpoint.
-            # Try every advertised endpoint at most once; never retry writes.
+            # Try each advertised endpoint once, with the current one first if present.
             candidates = list(dict.fromkeys(addresses or [self.address]))
             if self.address in candidates:
                 candidates.remove(self.address)
                 candidates.insert(0, self.address)
+
             for index, address in enumerate(candidates):
-                self.address = address
                 try:
-                    await self.do_pair_verify(pairing_data)
-                except (asyncio.TimeoutError, NetworkError) as exc:
+                    if len(candidates) == 1 and address == self.address:
+                        await self.do_pair_verify(pairing_data)
+                    else:
+                        await self.do_pair_verify(pairing_data, address=address)
+                except (TimeoutError, NetworkError) as exc:
                     logger.debug("Pair verify could not reach %s", address, exc_info=exc)
                     if index == len(candidates) - 1:
                         raise AccessoryDisconnectedError("Pair verify could not reach accessory") from exc
@@ -397,6 +441,9 @@ class CoAPHomeKitConnection:
                     logger.debug("Pair verify failed", exc_info=exc)
                     raise AccessoryDisconnectedError("Pair verify failed") from exc
                 else:
+                    # Reuse a working route unless discovery supplied a newer preference.
+                    if self._endpoint_revision == revision:
+                        self.address = address
                     break
 
             # we need the info this provides to be able to read/write characteristics
