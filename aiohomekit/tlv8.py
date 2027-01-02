@@ -91,7 +91,9 @@ def tlv_array(encoded_array: bytes, separator: int = 0) -> Iterable[bytes]:
     start = 0
 
     for offset, type, length, chunk_value in tlv_iterator(encoded_array):
-        if type == separator:
+        # Some accessories (e.g. Abode Iota) separate list entries with an
+        # empty 0xFF item (the pairing separator) instead of an empty 0x00 one.
+        if type == separator or (type == 0xFF and length == 0):
             yield encoded_array[start:offset]
             start = offset + 2
             continue
